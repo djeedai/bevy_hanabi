@@ -4,7 +4,7 @@ use std::{
 };
 
 use bevy::{
-    asset::{ AssetId, Handle },
+    asset::{AssetId, Handle},
     ecs::{lifecycle::Remove, observer::On, query::Without, system::Commands, world::Mut},
     image::Image,
     log::{error, trace},
@@ -822,7 +822,11 @@ impl From<&PropertyBindGroupKey> for PropertyBindGroupKey {
 }
 
 impl PropertyBindGroupKey {
-    pub fn new(properties: &CachedEffectProperties, texture_layout: TextureLayout, textures: &[Handle<Image>],) -> Self {
+    pub fn new(
+        properties: &CachedEffectProperties,
+        texture_layout: TextureLayout,
+        textures: &[Handle<Image>],
+    ) -> Self {
         Self {
             buffer_index: properties.buffer_index,
             binding_size: properties.property_layout.min_binding_size().get() as u32,
@@ -832,12 +836,12 @@ impl PropertyBindGroupKey {
     }
 
     /// Get a key for an effect without property.
-    pub fn texture_only(texture_layout: TextureLayout, textures: &[Handle<Image>],) -> Self {
+    pub fn texture_only(texture_layout: TextureLayout, textures: &[Handle<Image>]) -> Self {
         Self {
             buffer_index: 0,
             binding_size: 0,
             texture_layout,
-            textures: textures.iter().map(Handle::id).collect(), 
+            textures: textures.iter().map(Handle::id).collect(),
         }
     }
 
