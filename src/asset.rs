@@ -306,6 +306,10 @@ pub struct EffectAsset {
     /// is uploaded to GPU and used for the various random expressions and
     /// quantities computed in shaders.
     ///
+    /// With the same seed and time steps, the random values of init modifiers
+    /// are the same on each run. This is not currently the case for update
+    /// modifiers, nor for effects spawned from GPU events.
+    ///
     /// [`ParticleEffect`]: crate::ParticleEffect
     /// [`ParticleEffect::prng_seed`]: crate::ParticleEffect::prng_seed
     pub prng_seed: u32,
