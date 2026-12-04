@@ -1696,8 +1696,8 @@ impl ParticleLayoutBuilder {
         let index4 = self
             .layout
             .partition_point(|attr| attr.attribute.size() < 16);
-        for i in index4..self.layout.len() {
-            let mut attr = self.layout[i];
+        for attr in &self.layout[index4..] {
+            let mut attr = *attr;
             attr.offset = offset;
             offset += 16;
             layout.push(attr);

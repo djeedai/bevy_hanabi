@@ -1419,8 +1419,8 @@ impl std::hash::Hash for MatrixValue {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.matrix_type.hash(state);
         let count = self.matrix_type.rows() * self.matrix_type.cols();
-        for i in 0..count {
-            FloatOrd(self.storage[i]).hash(state);
+        for value in &self.storage[..count] {
+            FloatOrd(*value).hash(state);
         }
     }
 }

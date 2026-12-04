@@ -730,11 +730,11 @@ impl InitFillDispatchQueue {
         let mut dst_end = dst_start + 1;
         let src_stride = GpuChildInfo::min_size().get() as u32 / 4;
         let dst_stride = GpuDispatchIndirectArgs::SHADER_SIZE.get() as u32 / 4;
-        for i in 1..self.queue.len() {
-            let InitFillDispatchItem {
-                global_child_index: src,
-                dispatch_indirect_index: dst,
-            } = self.queue[i];
+        for &InitFillDispatchItem {
+            global_child_index: src,
+            dispatch_indirect_index: dst,
+        } in &self.queue[1..]
+        {
             if src != src_end || dst != dst_end {
                 let count = src_end - src_start;
                 debug_assert_eq!(count, dst_end - dst_start);
