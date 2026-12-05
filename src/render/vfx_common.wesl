@@ -30,8 +30,7 @@ struct Spawner {
     ///
     /// This is only used if the effect is not a child effect (driven by GPU events).
     spawn: i32,
-    /// PRNG seed for this effect instance. Currently this can change each time the
-    /// effect is recompiled, and cannot be set deterministically (TODO).
+    /// PRNG seed for this effect instance. This changes each frame.
     seed: u32,
     /// Index of the ping-pong buffer of particle indices to read particles from
     /// during rendering. Cached from EffectMetadata::ping after it's swapped
