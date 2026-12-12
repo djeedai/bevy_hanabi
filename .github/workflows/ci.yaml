@@ -29,7 +29,7 @@ jobs:
     strategy:
       matrix:
         dimensions: [2d, 3d, all]
-        os: [windows-latest, ubuntu-latest, macos-14]
+        os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Install Bevy dependencies
@@ -231,7 +231,7 @@ jobs:
   coverage:
     name: Coverage
     #runs-on: ubuntu-latest
-    runs-on: macos-14
+    runs-on: macos-latest
     permissions:
       actions: read
       checks: write
