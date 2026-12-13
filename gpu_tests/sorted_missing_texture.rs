@@ -6,7 +6,10 @@
 //! every sorted batch. The other effect is untextured, so that the two don't
 //! share a property bind group.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU32, Ordering},
+    Mutex,
+};
 
 use bevy::{
     app::AppExit,
@@ -37,6 +40,9 @@ const PIPELINES: [&str; 5] = ["sort_fill", "sort", "sort_merge", "sort_copy", "r
 static FRAMES: AtomicU32 = AtomicU32::new(0);
 static COMPILED: AtomicU32 = AtomicU32::new(0);
 static FINISHED: AtomicBool = AtomicBool::new(false);
+
+// The pipelines the last frame was waiting on, reported on timeout.
+static WAITING_ON: Mutex<Vec<&str>> = Mutex::new(Vec::new());
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App::default();
@@ -97,9 +103,13 @@ fn setup(
     asset_server: Res<AssetServer>,
     mut effects: ResMut<Assets<EffectAsset>>,
 ) {
+    #[cfg(feature = "3d")]
+    let camera = Camera3d::default();
+    #[cfg(not(feature = "3d"))]
+    let camera = Camera2d;
     commands.spawn((
         Transform::from_xyz(0., 0., 5.),
-        Camera3d::default(),
+        camera,
         Tonemapping::None,
         DebandDither::Disabled,
     ));
@@ -130,7 +140,7 @@ fn count_compiled(pipeline_cache: Res<PipelineCache>) {
             continue;
         };
         if !matches!(pipeline.state, CachedPipelineState::Ok(_)) {
-            return;
+            continue;
         }
         // The label of a per-effect pipeline ends with a hash.
         let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c.is_ascii_uppercase());
@@ -138,9 +148,16 @@ fn count_compiled(pipeline_cache: Res<PipelineCache>) {
             compiled[index] = true;
         }
     }
-    if compiled.iter().all(|compiled| *compiled) {
+    let waiting_on: Vec<_> = PIPELINES
+        .into_iter()
+        .zip(compiled)
+        .filter(|(_, compiled)| !compiled)
+        .map(|(pipeline, _)| pipeline)
+        .collect();
+    if waiting_on.is_empty() {
         COMPILED.fetch_add(1, Ordering::Relaxed);
     }
+    *WAITING_ON.lock().unwrap() = waiting_on;
 }
 
 fn timeout(time: Res<Time>, mut ev_app_exit: MessageWriter<AppExit>) {
@@ -150,7 +167,10 @@ fn timeout(time: Res<Time>, mut ev_app_exit: MessageWriter<AppExit>) {
         info!("SUCCESS!");
         ev_app_exit.write(AppExit::Success);
     } else if time.elapsed_secs() >= TIMEOUT_SECS {
-        error!("The pipelines are still not compiled after {TIMEOUT_SECS} seconds.");
+        let waiting_on = WAITING_ON.lock().unwrap().join(", ");
+        error!(
+            "The pipelines are still not compiled after {TIMEOUT_SECS} seconds. Waiting on: {waiting_on}"
+        );
         ev_app_exit.write(AppExit::error());
     }
 }
