@@ -701,6 +701,10 @@ pub struct ParticleEffect {
     /// Set this value to `Some(seed)` to override the default value set in
     /// [`EffectAsset::prng_seed`] for this effect instance. By default this is
     /// `None`, and the instance uses the same PRNG seed as its [`EffectAsset`].
+    ///
+    /// Instances with the same seed produce the same random values in their
+    /// init modifiers. Set a different seed on each instance to make them look
+    /// different.
     pub prng_seed: Option<u32>,
 }
 
