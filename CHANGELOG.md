@@ -5,6 +5,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Changed MSRV to 1.100.0 to align with Bevy (required).
+
 ### Fixed
 
 - Fixed a wgpu validation error exiting the app when a ribbon effect's texture is not loaded yet.
