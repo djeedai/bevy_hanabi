@@ -5,7 +5,7 @@ use bevy::core_pipeline::core_2d::Transparent2d;
 #[cfg(feature = "3d")]
 use bevy::core_pipeline::core_3d::{AlphaMask3d, Opaque3d, Transparent3d};
 use bevy::{
-    asset::uuid_handle,
+    asset::{uuid_handle, AssetEventSystems},
     camera::visibility::VisibilitySystems,
     prelude::*,
     render::{
@@ -220,7 +220,10 @@ impl Plugin for HanabiPlugin {
                 (
                     tick_spawners.in_set(EffectSystems::TickSpawners),
                     compile_effects.in_set(EffectSystems::CompileEffects),
-                    update_properties_from_asset.in_set(EffectSystems::UpdatePropertiesFromAsset),
+                    update_properties_from_asset
+                        .in_set(EffectSystems::UpdatePropertiesFromAsset)
+                        // Observe assets loaded or modified this frame without delay
+                        .after(AssetEventSystems),
                 ),
             );
 

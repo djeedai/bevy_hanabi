@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Fixed a wgpu validation error exiting the app when a ribbon effect's texture is not loaded yet.
+- Fixed `EffectProperties` not being automatically added to a `ParticleEffect` whose
+  asset declares some properties, as documented. (#526)
+- Fixed `EffectProperties` not being updated, nor uploaded to the GPU, when the `EffectAsset`
+  finishes loading after the `ParticleEffect` was spawned.
 
 ## [0.20.0] 2026-11-01
 

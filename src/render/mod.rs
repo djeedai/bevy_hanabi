@@ -2850,7 +2850,10 @@ pub(crate) fn extract_effects(
             // there's no change (as opposed to, having a constant value
             // frame-to-frame).
             let property_data = if let Some(properties) = maybe_properties {
-                if properties.is_changed() {
+                // Also upload on first extraction. The component may have last changed
+                // on a previous frame, while the effect was skipped because its asset
+                // was still loading.
+                if properties.is_changed() || maybe_extracted_properties.is_none() {
                     trace!("Detected property change, re-serializing...");
                     Some(properties.serialize(&property_layout))
                 } else {
