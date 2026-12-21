@@ -118,6 +118,21 @@ const HANABI_COMMON_TEMPLATE_HANDLE: Handle<Shader> =
 #[derive(Debug, Clone, Copy)]
 pub struct HanabiPlugin;
 
+/// Minimum slots reserved for a new particle slab. Insert this resource in the
+/// main world before plugin finalization, e.g. `app.insert_resource(ParticleSlabMinimum(1024));`.
+///
+/// Defaults to 65,536 for instancing. Smaller values trade more allocations for
+/// lower memory use when many distinct effects are active. Zero disables spare
+/// capacity. An individual effect's requested capacity always takes precedence.
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct ParticleSlabMinimum(pub u32);
+
+impl Default for ParticleSlabMinimum {
+    fn default() -> Self {
+        Self(65_536)
+    }
+}
+
 impl HanabiPlugin {
     /// Create the `vfx_common.wesl` shader with proper alignment.
     ///
@@ -324,7 +339,12 @@ impl Plugin for HanabiPlugin {
             prefix_sum_shader,
         );
 
-        let effect_cache = EffectCache::new(render_device.clone());
+        let minimum = app
+            .world()
+            .get_resource::<ParticleSlabMinimum>()
+            .copied()
+            .unwrap_or_default();
+        let effect_cache = EffectCache::new(render_device.clone()).with_minimum(minimum);
         let property_cache = PropertyCache::new(&render_device);
         let event_cache = EventCache::new(render_device);
 
