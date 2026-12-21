@@ -3,7 +3,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use bevy::{
     asset::Handle,
     ecs::{resource::Resource, world::World},
-    platform::collections::{hash_map::Entry, HashMap},
+    platform::collections::{hash_map::Entry, HashMap, HashSet},
     render::{
         render_resource::{
             binding_types::{
@@ -147,6 +147,15 @@ pub struct SortBindGroups {
 }
 
 impl SortBindGroups {
+    /// Both sort passes bind the slab's unique indirect index buffer. Drop
+    /// every cached variant, including those keyed by older spawner buffers.
+    pub(super) fn release_slabs(&mut self, retired: &HashSet<BufferId>) {
+        self.sort_fill_bind_groups
+            .retain(|key, _| !retired.contains(&key.indirect_index));
+        self.sort_copy_bind_groups
+            .retain(|key, _| !retired.contains(&key.indirect_index));
+    }
+
     /// Number of fixed merge parameter entries that select the final source
     /// half for the sort-copy pass.
     pub(crate) const COPY_SOURCE_PARAM_COUNT: usize = 2;
