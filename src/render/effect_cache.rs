@@ -6,7 +6,7 @@ use std::{
 
 use bevy::{
     asset::Handle,
-    ecs::{component::Component, resource::Resource},
+    ecs::{component::Component, resource::Resource, world::World},
     log::{trace, warn},
     platform::collections::HashMap,
     render::{
@@ -767,6 +767,76 @@ struct ParticleBindGroupLayoutKey {
     pub parent_min_binding_size: Option<NonZeroU32>,
 }
 
+/// On-demand statistics for the render world's particle slabs.
+///
+/// Slot counts describe capacity, independent of how many particles are alive.
+/// Buffer sizes are those reported by wgpu for active slabs, excluding driver
+/// overhead, other GPU resources and buffers retained after slab removal.
+/// Cumulative counters saturate and reset when the cache is recreated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ParticleSlabStats {
+    /// Number of slabs currently held by the cache.
+    pub active_slabs: usize,
+    /// Total capacity across active slabs, including unused slots.
+    pub allocated_slots: u64,
+    /// Slots reserved by current effect instances.
+    pub reserved_slots: u64,
+    /// Reusable slots in free ranges between or before reserved slices.
+    pub hole_slots: u64,
+    /// Unreserved slots after the last reserved slice of each slab.
+    pub tail_slots: u64,
+    /// Total size of particle attribute buffers in bytes.
+    pub particle_buffer_bytes: u64,
+    /// Total size of indirect index buffers in bytes.
+    pub indirect_index_buffer_bytes: u64,
+    /// Cumulative effect slice allocations, including reuse of free space.
+    pub slice_allocations: u64,
+    /// Cumulative effect slice releases. Replacing an instance counts as
+    /// one release and one allocation, even when the slab stays active.
+    pub slice_deallocations: u64,
+    /// Cumulative slabs created, including reuse of a vacant slab index.
+    pub slab_allocations: u64,
+    /// Cumulative slabs removed from the cache.
+    pub slab_deallocations: u64,
+}
+
+impl ParticleSlabStats {
+    /// Read the render world's cache, returning `None` if it is absent.
+    /// Scans slab entries and free ranges only when called, without GPU readback.
+    pub fn snapshot(render_world: &World) -> Option<Self> {
+        let cache = render_world.get_resource::<EffectCache>()?;
+        let mut stats = Self {
+            slice_allocations: cache.slice_allocations,
+            slice_deallocations: cache.slice_deallocations,
+            slab_allocations: cache.slab_allocations,
+            slab_deallocations: cache.slab_deallocations,
+            ..default()
+        };
+        for slab in cache.particle_slabs.iter().flatten() {
+            stats.active_slabs += 1;
+            stats.allocated_slots += u64::from(slab.capacity);
+            stats.tail_slots += u64::from(slab.capacity - slab.used_size);
+            for range in &slab.free_slices {
+                stats.hole_slots += u64::from(range.end - range.start);
+            }
+            stats.particle_buffer_bytes += slab.particle_buffer.size();
+            stats.indirect_index_buffer_bytes += slab.indirect_index_buffer.size();
+        }
+        stats.reserved_slots = stats.allocated_slots - stats.free_slots();
+        Some(stats)
+    }
+
+    /// Total unused capacity, which may be split across disjoint ranges.
+    pub fn free_slots(&self) -> u64 {
+        self.hole_slots + self.tail_slots
+    }
+
+    /// Combined size of particle attribute and indirect index buffers in bytes.
+    pub fn buffer_bytes(&self) -> u64 {
+        self.particle_buffer_bytes + self.indirect_index_buffer_bytes
+    }
+}
+
 /// Cache for effect instances sharing common GPU data structures.
 #[derive(Resource)]
 pub struct EffectCache {
@@ -776,6 +846,10 @@ pub struct EffectCache {
     /// `None` if the entry is not used. Since the slabs are referenced
     /// by index, we cannot move them once they're allocated.
     particle_slabs: Vec<Option<ParticleSlab>>,
+    slice_allocations: u64,
+    slice_deallocations: u64,
+    slab_allocations: u64,
+    slab_deallocations: u64,
     /// Cache of bind group layouts for the particle@1 bind groups of the
     /// simulation passes (init and update). Since all bindings depend only
     /// on buffers managed by the [`EffectCache`], we also cache the layouts
@@ -796,6 +870,10 @@ impl EffectCache {
         Self {
             render_device: device,
             particle_slabs: vec![],
+            slice_allocations: 0,
+            slice_deallocations: 0,
+            slab_allocations: 0,
+            slab_deallocations: 0,
             particle_bind_group_layout_descs: default(),
             metadata_init_bind_group_layout_desc: [None, None],
             metadata_update_bind_group_layout_descs: default(),
@@ -899,6 +977,7 @@ impl EffectCache {
                     debug_assert!(self.particle_slabs[index].is_none());
                     self.particle_slabs[index] = Some(slab);
                 }
+                self.slab_allocations = self.slab_allocations.saturating_add(1);
                 (slab_id, slice_ref)
             });
 
@@ -913,6 +992,7 @@ impl EffectCache {
             slice.particle_layout.min_binding_size().get(),
             slice.particle_layout,
         );
+        self.slice_allocations = self.slice_allocations.saturating_add(1);
         CachedEffect { slab_id, slice }
     }
 
@@ -931,12 +1011,13 @@ impl EffectCache {
         };
 
         // Free the slice inside the resolved buffer
-        if buffer.free_slice(cached_effect.slice.clone()) == SlabState::Free {
+        let state = buffer.free_slice(cached_effect.slice.clone());
+        self.slice_deallocations = self.slice_deallocations.saturating_add(1);
+        if state == SlabState::Free {
             *maybe_buffer = None;
-            return Ok(SlabState::Free);
+            self.slab_deallocations = self.slab_deallocations.saturating_add(1);
         }
-
-        Ok(SlabState::Used)
+        Ok(state)
     }
 
     //

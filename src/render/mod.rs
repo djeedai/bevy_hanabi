@@ -99,6 +99,7 @@ use batch::BatchSpawnInfo;
 pub(crate) use batch::Batcher;
 use buffer_table::{BufferTable, BufferTableId};
 pub(crate) use effect_cache::EffectCache;
+pub use effect_cache::ParticleSlabStats;
 pub(crate) use event::{allocate_events, on_remove_cached_effect_events, EventCache};
 pub(crate) use property::{
     allocate_properties, on_remove_cached_properties, prepare_property_buffers, PropertyBindGroups,
