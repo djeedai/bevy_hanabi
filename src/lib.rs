@@ -181,7 +181,7 @@
 use std::fmt::Write as _;
 
 use bevy::{
-    asset::AsAssetId,
+    asset::{prelude::AssetChanged, AsAssetId},
     camera::visibility::VisibilityClass,
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -2241,8 +2241,11 @@ fn compile_effects(
 ///
 /// This system runs in the [`EffectSystems::UpdatePropertiesFromAsset`] set of
 /// the [`PostUpdate`] schedule. It gathers all new instances of
-/// [`ParticleEffect`], as well as instances which changed, and update their
-/// associated [`EffectProperties`] component.
+/// [`ParticleEffect`], as well as instances which changed or whose
+/// [`EffectAsset`] was loaded or modified, and update their associated
+/// [`EffectProperties`] component. If that component is missing and the asset
+/// declares some properties, the component is inserted with the default value of
+/// each property.
 ///
 /// Hidden instances are processed like visible ones, both to allow users to
 /// compile "in the background" by spawning a hidden effect, and also to prevent
@@ -2250,15 +2253,21 @@ fn compile_effects(
 /// becoming visible later need to be special casing. If you want to avoid
 /// compiling an effect, don't spawn it.
 fn update_properties_from_asset(
+    mut commands: Commands,
     assets: Res<Assets<EffectAsset>>,
-    mut q_effects: Query<(Ref<ParticleEffect>, &mut EffectProperties), Changed<ParticleEffect>>,
+    mut q_effects: Query<
+        (Entity, Ref<ParticleEffect>, Option<&mut EffectProperties>),
+        // An asset often finishes loading after its instances were spawned, so
+        // observing changes to the component alone is not enough.
+        Or<(Changed<ParticleEffect>, AssetChanged<ParticleEffect>)>,
+    >,
 ) {
     #[cfg(feature = "trace")]
     let _span = bevy::log::info_span!("update_properties_from_asset").entered();
     trace!("update_properties_from_asset()");
 
-    // Loop over all existing effects, including invisible ones
-    for (effect, properties) in q_effects.iter_mut() {
+    // Loop over all changed effects, including invisible ones
+    for (entity, effect, maybe_properties) in q_effects.iter_mut() {
         // Check if the asset is available, otherwise silently ignore as we
         // can't check for changes, and conceptually it makes no sense
         // to render a particle effect whose asset was unloaded.
@@ -2266,7 +2275,18 @@ fn update_properties_from_asset(
             continue;
         };
 
-        EffectProperties::update(properties, asset.properties(), effect.is_added());
+        if let Some(properties) = maybe_properties {
+            EffectProperties::update(properties, asset.properties(), effect.is_added());
+        } else if !asset.properties().is_empty() {
+            let properties = EffectProperties::default().with_properties(
+                asset
+                    .properties()
+                    .iter()
+                    .map(|prop| (prop.name().to_string(), *prop.default_value())),
+            );
+            // Don't overwrite a component the user inserted in the meantime.
+            commands.entity(entity).try_insert_if_new(properties);
+        }
     }
 }
 
@@ -2280,9 +2300,10 @@ mod tests {
                 memory::{Dir, MemoryAssetReader},
                 AssetSourceBuilder, AssetSourceBuilders, AssetSourceId,
             },
-            AssetServerMode, LoadState, UnapprovedPathMode,
+            AssetEventSystems, AssetServerMode, LoadState, UnapprovedPathMode,
         },
         camera::visibility::{VisibilityPlugin, VisibilitySystems},
+        render::{sync_world::RenderEntity, MainWorld},
         tasks::{IoTaskPool, TaskPoolBuilder},
     };
 
@@ -3053,6 +3074,157 @@ else { return c1; }
                 _ => panic!(),
             }
         }
+    }
+
+    fn make_properties_test_app() -> App {
+        let mut app = make_test_app();
+        app.add_systems(
+            PostUpdate,
+            update_properties_from_asset.after(AssetEventSystems),
+        );
+        app
+    }
+
+    fn make_asset_with_properties(properties: &[(&str, f32)]) -> EffectAsset {
+        let mut module = Module::default();
+        for (name, value) in properties {
+            module.add_property(*name, (*value).into());
+        }
+        let pos = module.lit(Vec3::ZERO);
+        EffectAsset::new(64, SpawnerSettings::once(32.0.into()), module)
+            .init(SetAttributeModifier::new(Attribute::POSITION, pos))
+    }
+
+    fn get_property(app: &App, entity: Entity, name: &str) -> Option<graph::Value> {
+        app.world()
+            .get::<EffectProperties>(entity)
+            .and_then(|p| p.get_stored(name))
+    }
+
+    /// Regression test for #526: a missing [`EffectProperties`] is added.
+    #[test]
+    fn test_missing_properties_inserted() {
+        let mut app = make_properties_test_app();
+        let mut assets = app.world_mut().resource_mut::<Assets<EffectAsset>>();
+        let with_props = assets.add(make_asset_with_properties(&[("a", 1.), ("b", 2.)]));
+        let without_props = assets.add(make_asset_with_properties(&[]));
+        let e1 = app.world_mut().spawn(ParticleEffect::new(with_props)).id();
+        let e2 = app
+            .world_mut()
+            .spawn(ParticleEffect::new(without_props))
+            .id();
+        app.update();
+
+        assert_eq!(get_property(&app, e1, "a"), Some(1_f32.into()));
+        assert_eq!(get_property(&app, e1, "b"), Some(2_f32.into()));
+        // No property declared, no component
+        assert!(!app.world().entity(e2).contains::<EffectProperties>());
+    }
+
+    /// The asset becomes available only after the effect was spawned, and is
+    /// later modified.
+    #[test]
+    fn test_properties_updated_on_asset_change() {
+        let mut app = make_properties_test_app();
+        let handle = app
+            .world()
+            .resource::<Assets<EffectAsset>>()
+            .reserve_handle();
+        let missing = app
+            .world_mut()
+            .spawn(ParticleEffect::new(handle.clone()))
+            .id();
+        let partial = app
+            .world_mut()
+            .spawn((
+                ParticleEffect::new(handle.clone()),
+                EffectProperties::default().with_properties([("a".to_string(), 5_f32.into())]),
+            ))
+            .id();
+        app.update();
+        app.update();
+        assert!(!app.world().entity(missing).contains::<EffectProperties>());
+
+        // Asset loaded
+        app.world_mut()
+            .resource_mut::<Assets<EffectAsset>>()
+            .insert(&handle, make_asset_with_properties(&[("a", 1.), ("b", 2.)]))
+            .unwrap();
+        app.update();
+        assert_eq!(get_property(&app, missing, "a"), Some(1_f32.into()));
+        assert_eq!(get_property(&app, missing, "b"), Some(2_f32.into()));
+        // The value set by the user is preserved
+        assert_eq!(get_property(&app, partial, "a"), Some(5_f32.into()));
+        assert_eq!(get_property(&app, partial, "b"), Some(2_f32.into()));
+
+        // Asset modified: "b" removed, "c" added
+        app.world_mut()
+            .resource_mut::<Assets<EffectAsset>>()
+            .insert(&handle, make_asset_with_properties(&[("a", 1.), ("c", 3.)]))
+            .unwrap();
+        app.update();
+        assert_eq!(get_property(&app, partial, "a"), Some(5_f32.into()));
+        assert_eq!(get_property(&app, partial, "b"), None);
+        assert_eq!(get_property(&app, partial, "c"), Some(3_f32.into()));
+    }
+
+    /// Properties set by the user before the asset is loaded must be uploaded
+    /// once the effect is first extracted, even though the component itself
+    /// didn't change since.
+    #[test]
+    fn test_properties_extracted_on_late_asset_load() {
+        let mut app = make_properties_test_app();
+        app.init_resource::<DefaultMesh>();
+        app.init_resource::<Time<EffectSimulation>>();
+        app.add_systems(PostUpdate, tick_spawners.after(compile_effects));
+
+        let mut render_world = World::new();
+        let render_entity = render_world.spawn_empty().id();
+        render_world.init_resource::<MainWorld>();
+        let mut extract = Schedule::default();
+        extract.add_systems(render::extract_effects);
+
+        let handle = app
+            .world()
+            .resource::<Assets<EffectAsset>>()
+            .reserve_handle();
+        app.world_mut().spawn((
+            ParticleEffect::new(handle.clone()),
+            EffectProperties::default().with_properties([("a".to_string(), 5_f32.into())]),
+            RenderEntity::from(render_entity),
+        ));
+
+        let mut update = |app: &mut App, render_world: &mut World| {
+            app.update();
+            // Same as what Bevy does during extraction
+            std::mem::swap(
+                app.world_mut(),
+                &mut **render_world.resource_mut::<MainWorld>(),
+            );
+            extract.run(render_world);
+            std::mem::swap(
+                app.world_mut(),
+                &mut **render_world.resource_mut::<MainWorld>(),
+            );
+            render_world
+                .get::<render::ExtractedProperties>(render_entity)
+                .map(|p| p.property_data.clone())
+        };
+
+        // Asset still loading, effect not extracted
+        for _ in 0..3 {
+            assert_eq!(update(&mut app, &mut render_world), None);
+        }
+
+        // Asset loaded
+        app.world_mut()
+            .resource_mut::<Assets<EffectAsset>>()
+            .insert(&handle, make_asset_with_properties(&[("a", 1.)]))
+            .unwrap();
+        let data = update(&mut app, &mut render_world)
+            .expect("Effect not extracted")
+            .expect("Properties not uploaded");
+        assert_eq!(data[..4], 5_f32.to_le_bytes());
     }
 
     fn check_texslot(slot: &TextureSlot, accepts: (TextureDimension, LayerMatchFlags, bool)) {
