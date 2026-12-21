@@ -8,7 +8,7 @@ use bevy::{
     asset::Handle,
     ecs::{component::Component, resource::Resource},
     log::{trace, warn},
-    platform::collections::HashMap,
+    platform::collections::{HashMap, HashSet},
     render::{
         mesh::allocator::MeshBufferSlice,
         render_resource::{
@@ -776,6 +776,8 @@ pub struct EffectCache {
     /// `None` if the entry is not used. Since the slabs are referenced
     /// by index, we cannot move them once they're allocated.
     particle_slabs: Vec<Option<ParticleSlab>>,
+    /// Indirect buffers retired since the last bind group preparation.
+    pub(super) retired_indices: HashSet<BufferId>,
     /// Cache of bind group layouts for the particle@1 bind groups of the
     /// simulation passes (init and update). Since all bindings depend only
     /// on buffers managed by the [`EffectCache`], we also cache the layouts
@@ -796,6 +798,7 @@ impl EffectCache {
         Self {
             render_device: device,
             particle_slabs: vec![],
+            retired_indices: default(),
             particle_bind_group_layout_descs: default(),
             metadata_init_bind_group_layout_desc: [None, None],
             metadata_update_bind_group_layout_descs: default(),
@@ -932,6 +935,9 @@ impl EffectCache {
 
         // Free the slice inside the resolved buffer
         if buffer.free_slice(cached_effect.slice.clone()) == SlabState::Free {
+            // Slab IDs can be reused immediately during effect reallocation.
+            self.retired_indices
+                .insert(buffer.indirect_index_buffer.id());
             *maybe_buffer = None;
             return Ok(SlabState::Free);
         }

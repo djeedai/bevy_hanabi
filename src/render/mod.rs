@@ -6445,6 +6445,13 @@ pub(crate) fn prepare_bind_groups(
     gpu_images: Res<RenderAssets<GpuImage>>,
     mut gpu_buffer_operation_queue: ResMut<GpuBufferOperations>,
 ) {
+    // Process despawns and replacements together, even on the first frame
+    // without emitters. Avoid scanning either cache on ordinary frames.
+    if !effect_cache.retired_indices.is_empty() {
+        sort_bind_groups.release_slabs(&effect_cache.retired_indices);
+        effect_cache.retired_indices.clear();
+    }
+
     // We can't simulate nor render anything without at least the spawner buffer
     if effects_meta.spawner_buffer.is_empty() {
         return;
