@@ -3395,11 +3395,16 @@ pub fn allocate_effects(
     mut q_extracted_effects: Query<
         (
             Entity,
-            &ExtractedEffect,
+            Ref<ExtractedEffect>,
             Has<ChildEffectOf>,
+            Has<ChildrenEffects>,
             Option<&mut CachedEffect>,
         ),
-        Changed<ExtractedEffect>,
+        Or<(
+            Changed<ExtractedEffect>,
+            Added<ChildEffectOf>,
+            Added<ChildrenEffects>,
+        )>,
     >,
     mut effect_cache: ResMut<EffectCache>,
 ) {
@@ -3407,20 +3412,34 @@ pub fn allocate_effects(
     let _span = bevy::log::info_span!("allocate_effects").entered();
     trace!("allocate_effects");
 
-    for (entity, extracted_effect, has_parent, maybe_cached_effect) in &mut q_extracted_effects {
+    for (entity, extracted_effect, has_parent, has_children, maybe_cached_effect) in
+        &mut q_extracted_effects
+    {
+        if !extracted_effect.is_changed() && !effect_cache.share_particle_slabs {
+            continue;
+        }
+        // Simulation and metadata bind groups are cached per slab. Only
+        // independent effects can use the same bindings across assets.
+        let linked = has_parent
+            || has_children
+            || extracted_effect.layout_flags.intersects(
+                LayoutFlags::CONSUME_GPU_SPAWN_EVENTS | LayoutFlags::EMIT_GPU_SPAWN_EVENTS,
+            );
+        let owner =
+            (linked || !effect_cache.share_particle_slabs).then(|| extracted_effect.handle.clone());
         // Insert or update the effect into the EffectCache
         if let Some(mut cached_effect) = maybe_cached_effect {
             trace!("Updating EffectCache entry for entity {entity:?}...");
             let _ = effect_cache.remove(cached_effect.as_ref());
             *cached_effect = effect_cache.insert(
-                extracted_effect.handle.clone(),
+                owner,
                 extracted_effect.capacity,
                 &extracted_effect.particle_layout,
             );
         } else {
             trace!("Allocating new entry in EffectCache for entity {entity:?}...");
             let cached_effect = effect_cache.insert(
-                extracted_effect.handle.clone(),
+                owner,
                 extracted_effect.capacity,
                 &extracted_effect.particle_layout,
             );
@@ -6175,6 +6194,7 @@ pub(crate) fn prepare_gpu_resources(
 /// system actually synchronize the CPU value with the GPU one in case of
 /// change.
 pub(crate) fn prepare_effect_metadata(
+    effect_cache: Res<EffectCache>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     mut q_effects: Query<(
@@ -6310,7 +6330,15 @@ pub(crate) fn prepare_effect_metadata(
 
         // Insert of update entry in GPU buffer table
         assert!(cached_effect_metadata.table_id.is_valid());
-        if gpu_effect_metadata != cached_effect_metadata.metadata {
+        // A replacement slice can have identical CPU metadata while the GPU
+        // still has live particles and counters from the previous allocation.
+        if gpu_effect_metadata != cached_effect_metadata.metadata
+            || (effect_cache.share_particle_slabs && is_changed_ce)
+        {
+            if effect_cache.share_particle_slabs && is_changed_ce {
+                let slab = effect_cache.get_slab(&cached_effect.slab_id).unwrap();
+                slab.reset_indices(&render_queue, &cached_effect.slice);
+            }
             effects_meta
                 .effect_metadata_buffer
                 .update(cached_effect_metadata.table_id, gpu_effect_metadata);

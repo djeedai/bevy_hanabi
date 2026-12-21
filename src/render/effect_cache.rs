@@ -15,7 +15,7 @@ use bevy::{
             binding_types::{storage_buffer_read_only, storage_buffer_read_only_sized},
             *,
         },
-        renderer::RenderDevice,
+        renderer::{RenderDevice, RenderQueue},
     },
     utils::default,
 };
@@ -184,9 +184,7 @@ impl Default for SlabId {
 /// If an effect has a different particle layout, it needs to be stored in a
 /// different slab.
 ///
-/// Also currently only accepts instances of a unique effect asset, although
-/// this restriction is purely for convenience and may be relaxed in the future
-/// to improve batching.
+/// Slabs reserved for an asset never mix with cross-asset slabs.
 #[derive(Debug)]
 pub struct ParticleSlab {
     /// GPU buffer storing all particles for the entire slab of effects.
@@ -216,9 +214,8 @@ pub struct ParticleSlab {
     /// inside the slab buffers.
     free_slices: Vec<Range<u32>>,
 
-    /// Handle of all effects common in this slab. TODO - replace with
-    /// compatible layout.
-    asset: Handle<EffectAsset>,
+    /// None for shared slabs, so the first asset can unload independently.
+    asset: Option<Handle<EffectAsset>>,
     /// Layout of the particle@1 bind group for the render pass.
     // TODO - move; this only depends on the particle and spawner layouts, can be shared across
     // slabs
@@ -245,7 +242,7 @@ impl ParticleSlab {
     /// [`MIN_CAPACITY`]: Self::MIN_CAPACITY
     pub fn new(
         slab_id: SlabId,
-        asset: Handle<EffectAsset>,
+        asset: impl Into<Option<Handle<EffectAsset>>>,
         capacity: u32,
         particle_layout: ParticleLayout,
         render_device: &RenderDevice,
@@ -351,7 +348,7 @@ impl ParticleSlab {
             capacity,
             used_size: 0,
             free_slices: vec![],
-            asset,
+            asset: asset.into(),
             sim_bind_group: None,
             sim_bind_group_key: SimBindGroupKey::INVALID,
         }
@@ -608,19 +605,31 @@ impl ParticleSlab {
         }
     }
 
-    /// Check whether this slab is compatible with the given asset.
-    ///
-    /// This allows determining whether an instance of the effect can be stored
-    /// inside this slab.
-    pub fn is_compatible(
+    fn is_compatible(
         &self,
-        handle: &Handle<EffectAsset>,
-        _particle_layout: &ParticleLayout,
+        asset: Option<&Handle<EffectAsset>>,
+        particle_layout: &ParticleLayout,
     ) -> bool {
-        // TODO - replace with check particle layout is compatible to allow
-        // tighter packing in less buffers, and update in the less
-        // dispatch calls
-        *handle == self.asset
+        self.asset.as_ref() == asset && &self.particle_layout == particle_layout
+    }
+
+    /// A former occupant may have permuted absolute dead indices across
+    /// what are now separate slices. Restore the identity mapping whenever
+    /// simulation restarts. Init writes the complete particle before use.
+    pub fn reset_indices(&self, queue: &RenderQueue, slice: &SlabSliceRef) {
+        let rows: Vec<_> = slice
+            .range()
+            .map(|dead| GpuIndirectIndex {
+                ping: 0,
+                pong: 0,
+                dead,
+            })
+            .collect();
+        queue.write_buffer(
+            &self.indirect_index_buffer,
+            u64::from(slice.range.start) * GpuIndirectIndex::SHADER_SIZE.get(),
+            cast_slice(&rows),
+        );
     }
 }
 
@@ -770,6 +779,7 @@ struct ParticleBindGroupLayoutKey {
 /// Cache for effect instances sharing common GPU data structures.
 #[derive(Resource)]
 pub struct EffectCache {
+    pub(crate) share_particle_slabs: bool,
     /// Render device the GPU resources (buffers) are allocated from.
     render_device: RenderDevice,
     /// Collection of particle slabs managed by this cache. Some slabs might be
@@ -794,6 +804,7 @@ impl EffectCache {
     /// Create a new empty cache.
     pub fn new(device: RenderDevice) -> Self {
         Self {
+            share_particle_slabs: false,
             render_device: device,
             particle_slabs: vec![],
             particle_bind_group_layout_descs: default(),
@@ -845,10 +856,11 @@ impl EffectCache {
     /// Insert a new effect instance in the cache.
     pub fn insert(
         &mut self,
-        asset: Handle<EffectAsset>,
+        asset: impl Into<Option<Handle<EffectAsset>>>,
         capacity: u32,
         particle_layout: &ParticleLayout,
     ) -> CachedEffect {
+        let asset = asset.into();
         trace!("Inserting new effect into cache: capacity={capacity}");
         let (slab_id, slice) = self
             .particle_slabs
@@ -859,7 +871,7 @@ impl EffectCache {
                 let Some(slab) = maybe_slab else { return None; };
 
                 // The slab must be compatible with the effect's layout, otherwise ignore it.
-                if !slab.is_compatible(&asset, particle_layout) {
+                if !slab.is_compatible(asset.as_ref(), particle_layout) {
                     return None;
                 }
 

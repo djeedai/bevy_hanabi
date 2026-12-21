@@ -114,6 +114,13 @@ pub enum EffectSystems {
 const HANABI_COMMON_TEMPLATE_HANDLE: Handle<Shader> =
     uuid_handle!("626E7AD3-4E54-487E-B796-9A90E34CC1EC");
 
+/// Insert this resource before [`HanabiPlugin`] finishes to let independent
+/// effects with identical particle layouts share GPU storage across assets.
+/// Each instance still owns a separate slice. Event-linked effects are excluded.
+/// Custom shaders must respect slice boundaries as the entire slab is bound.
+#[derive(Resource, Debug, Default, Clone, Copy)]
+pub struct ShareParticleSlabs;
+
 /// Plugin to add systems related to Hanabi.
 #[derive(Debug, Clone, Copy)]
 pub struct HanabiPlugin;
@@ -324,7 +331,8 @@ impl Plugin for HanabiPlugin {
             prefix_sum_shader,
         );
 
-        let effect_cache = EffectCache::new(render_device.clone());
+        let mut effect_cache = EffectCache::new(render_device.clone());
+        effect_cache.share_particle_slabs = app.world().contains_resource::<ShareParticleSlabs>();
         let property_cache = PropertyCache::new(&render_device);
         let event_cache = EventCache::new(render_device);
 
