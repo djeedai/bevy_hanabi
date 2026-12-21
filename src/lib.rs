@@ -216,7 +216,7 @@ pub use attributes::*;
 pub use gradient::{Gradient, GradientKey};
 pub use graph::*;
 pub use modifier::*;
-pub use plugin::{EffectSystems, HanabiPlugin};
+pub use plugin::{AdaptiveParticleSlabs, EffectSystems, HanabiPlugin};
 pub use properties::*;
 pub use render::{DebugSettings, LayoutFlags, ShaderCache};
 pub use spawn::{tick_spawners, CpuValue, EffectSpawner, Random, SpawnerSettings};

@@ -230,19 +230,14 @@ pub struct ParticleSlab {
 }
 
 impl ParticleSlab {
-    /// Minimum buffer capacity to allocate, in number of particles.
+    /// Default slab minimum and upper bound on speculative growth.
     pub const MIN_CAPACITY: u32 = 65536; // at least 64k particles
 
     /// Create a new slab and the GPU resources to back it up.
     ///
-    /// The slab cannot contain less than [`MIN_CAPACITY`] particles. If the
-    /// input `capacity` is smaller, it's rounded up to [`MIN_CAPACITY`].
-    ///
     /// # Panics
     ///
     /// This panics if the `capacity` is zero.
-    ///
-    /// [`MIN_CAPACITY`]: Self::MIN_CAPACITY
     pub fn new(
         slab_id: SlabId,
         asset: Handle<EffectAsset>,
@@ -258,8 +253,6 @@ impl ParticleSlab {
             particle_layout.min_binding_size().get(),
         );
 
-        // Calculate the clamped capacity of the group, in number of particles.
-        let capacity = capacity.max(Self::MIN_CAPACITY);
         assert!(
             capacity > 0,
             "Attempted to create a zero-sized effect buffer."
@@ -770,6 +763,7 @@ struct ParticleBindGroupLayoutKey {
 /// Cache for effect instances sharing common GPU data structures.
 #[derive(Resource)]
 pub struct EffectCache {
+    adaptive_growth: bool,
     /// Render device the GPU resources (buffers) are allocated from.
     render_device: RenderDevice,
     /// Collection of particle slabs managed by this cache. Some slabs might be
@@ -794,12 +788,17 @@ impl EffectCache {
     /// Create a new empty cache.
     pub fn new(device: RenderDevice) -> Self {
         Self {
+            adaptive_growth: false,
             render_device: device,
             particle_slabs: vec![],
             particle_bind_group_layout_descs: default(),
             metadata_init_bind_group_layout_desc: [None, None],
             metadata_update_bind_group_layout_descs: default(),
         }
+    }
+
+    pub(crate) fn enable_adaptive_growth(&mut self) {
+        self.adaptive_growth = true;
     }
 
     /// Get all the particle slab slots. Unallocated slots are `None`. This can
@@ -850,6 +849,7 @@ impl EffectCache {
         particle_layout: &ParticleLayout,
     ) -> CachedEffect {
         trace!("Inserting new effect into cache: capacity={capacity}");
+        let mut largest = 0;
         let (slab_id, slice) = self
             .particle_slabs
             .iter_mut()
@@ -862,6 +862,7 @@ impl EffectCache {
                 if !slab.is_compatible(&asset, particle_layout) {
                     return None;
                 }
+                largest = largest.max(slab.capacity);
 
                 // Try to allocate a slice into the slab
                 slab
@@ -871,7 +872,13 @@ impl EffectCache {
             .unwrap_or_else(|| {
                 // Cannot find any suitable slab; allocate a new one
                 let index = self.particle_slabs.iter().position(|buf| buf.is_none()).unwrap_or(self.particle_slabs.len());
-                let byte_size = capacity.checked_mul(particle_layout.min_binding_size().get() as u32).unwrap_or_else(|| panic!(
+                let minimum = if self.adaptive_growth {
+                    largest.saturating_mul(2).clamp(1024, ParticleSlab::MIN_CAPACITY)
+                } else {
+                    ParticleSlab::MIN_CAPACITY
+                };
+                let slots = capacity.max(minimum);
+                let byte_size = slots.checked_mul(particle_layout.min_binding_size().get() as u32).unwrap_or_else(|| panic!(
                     "Effect size overflow: capacity={:?} particle_layout={:?} item_size={}",
                     capacity, particle_layout, particle_layout.min_binding_size().get()
                 ));
@@ -879,7 +886,7 @@ impl EffectCache {
                     "Creating new particle slab #{} for effect {:?} (capacity={:?}, particle_layout={:?} item_size={}, byte_size={})",
                     index,
                     asset,
-                    capacity,
+                    slots,
                     particle_layout,
                     particle_layout.min_binding_size().get(),
                     byte_size
@@ -888,7 +895,7 @@ impl EffectCache {
                 let mut slab = ParticleSlab::new(
                     slab_id,
                     asset,
-                    capacity,
+                    slots,
                     particle_layout.clone(),
                     &self.render_device,
                 );
@@ -1361,7 +1368,7 @@ mod gpu_tests {
             &render_device,
         );
 
-        assert_eq!(buffer.capacity, capacity.max(ParticleSlab::MIN_CAPACITY));
+        assert_eq!(buffer.capacity, capacity);
         assert_eq!(64, buffer.particle_layout.size());
         assert_eq!(64, buffer.particle_layout.min_binding_size().get());
         assert_eq!(0, buffer.used_size);

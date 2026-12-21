@@ -118,6 +118,16 @@ const HANABI_COMMON_TEMPLATE_HANDLE: Handle<Shader> =
 #[derive(Debug, Clone, Copy)]
 pub struct HanabiPlugin;
 
+/// Opt into demand-based particle slab sizing before plugin finalization.
+///
+/// The first slab starts at 1,024 slots. Each additional compatible slab
+/// doubles the largest live slab up to 65,536 slots. Larger individual
+/// requests are always honored. Existing buffers never move or resize.
+/// Removing the last instance resets growth for that asset.
+/// Without this resource every new slab retains the 65,536-slot minimum.
+#[derive(Resource, Default, Clone, Copy, Debug)]
+pub struct AdaptiveParticleSlabs;
+
 impl HanabiPlugin {
     /// Create the `vfx_common.wesl` shader with proper alignment.
     ///
@@ -324,7 +334,10 @@ impl Plugin for HanabiPlugin {
             prefix_sum_shader,
         );
 
-        let effect_cache = EffectCache::new(render_device.clone());
+        let mut effect_cache = EffectCache::new(render_device.clone());
+        if app.world().contains_resource::<AdaptiveParticleSlabs>() {
+            effect_cache.enable_adaptive_growth();
+        }
         let property_cache = PropertyCache::new(&render_device);
         let event_cache = EventCache::new(render_device);
 
