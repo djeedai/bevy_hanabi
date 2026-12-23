@@ -15,7 +15,6 @@ use bevy::math::FloatOrd;
 use bevy::{
     camera::primitives::Frustum,
     ecs::{
-        change_detection::Tick,
         prelude::*,
         system::{lifetimeless::*, SystemParam, SystemState},
     },
@@ -57,7 +56,10 @@ use bevy::{
     },
     render::{
         mesh::allocator::MeshSlabs,
-        render_phase::{BinnedPhaseItem, ViewBinnedRenderPhases},
+        render_phase::{
+            BinnedPhaseItem, BinnedRenderPhase, NonMeshEntities, ViewBinnedRenderPhases,
+        },
+        view::RetainedViewEntity,
     },
 };
 use bitflags::bitflags;
@@ -5601,10 +5603,77 @@ fn emit_sorted_draw<T, F>(
     }
 }
 
+/// Items queued into a binned render phase last frame, per view.
+///
+/// Binned phases keep items until removed, and an [`EffectDrawBatch`] lives one
+/// frame, so last frame's items are removed before queuing. This edits
+/// [`BinnedRenderPhase::non_mesh_items`] directly: `add()` and `remove()` also
+/// keep a per-entity bin key cache, shared with any mesh on the same entity.
+///
+/// [`BinnedRenderPhase::non_mesh_items`]: bevy::render::render_phase::BinnedRenderPhase::non_mesh_items
+#[cfg(feature = "3d")]
+pub(crate) struct QueuedBinnedEffects<T: BinnedPhaseItem>(
+    HashMap<RetainedViewEntity, Vec<(T::BatchSetKey, T::BinKey, MainEntity)>>,
+);
+
+#[cfg(feature = "3d")]
+impl<T: BinnedPhaseItem> Default for QueuedBinnedEffects<T> {
+    fn default() -> Self {
+        Self(default())
+    }
+}
+
+#[cfg(feature = "3d")]
+impl<T: BinnedPhaseItem> QueuedBinnedEffects<T> {
+    /// Remove last frame's items, and forget views without a render phase.
+    fn remove_from(&mut self, render_phases: &mut ViewBinnedRenderPhases<T>) {
+        self.0.retain(|retained_view_entity, queued| {
+            let Some(render_phase) = render_phases.get_mut(retained_view_entity) else {
+                return false;
+            };
+            for (batch_set_key, bin_key, main_entity) in queued.drain(..) {
+                let key = (batch_set_key, bin_key);
+                let Some(bin) = render_phase.non_mesh_items.get_mut(&key) else {
+                    continue;
+                };
+                bin.entities.remove(&main_entity);
+                if bin.entities.is_empty() {
+                    render_phase.non_mesh_items.swap_remove(&key);
+                }
+            }
+            true
+        });
+    }
+
+    /// Queue an item and record it.
+    fn insert(
+        &mut self,
+        retained_view_entity: RetainedViewEntity,
+        render_phase: &mut BinnedRenderPhase<T>,
+        batch_set_key: T::BatchSetKey,
+        bin_key: T::BinKey,
+        (entity, main_entity): (Entity, MainEntity),
+    ) {
+        render_phase
+            .non_mesh_items
+            .entry((batch_set_key.clone(), bin_key.clone()))
+            .or_insert_with(|| NonMeshEntities {
+                entities: default(),
+            })
+            .entities
+            .insert(main_entity, entity);
+        self.0
+            .entry(retained_view_entity)
+            .or_default()
+            .push((batch_set_key, bin_key, main_entity));
+    }
+}
+
 #[cfg(feature = "3d")]
 fn emit_binned_draw<T, F, G>(
     views: &Query<(&RenderVisibleEntities, &ExtractedView, &Msaa)>,
     render_phases: &mut ResMut<ViewBinnedRenderPhases<T>>,
+    queued_effects: &mut QueuedBinnedEffects<T>,
     view_entities: &mut FixedBitSet,
     batcher: &Batcher,
     effect_draw_batches: &Query<(Entity, &mut EffectDrawBatch)>,
@@ -5623,8 +5692,6 @@ fn emit_binned_draw<T, F, G>(
     F: Fn(CachedRenderPipelineId, &EffectDrawBatch, &ExtractedView, MeshSlabs) -> T::BatchSetKey,
     G: Fn() -> T::BinKey,
 {
-    use bevy::render::render_phase::{BinnedRenderPhaseType, InputUniformIndex};
-
     trace!("emit_binned_draw() {} views", views.iter().len());
 
     for (visible_entities, view, msaa) in views.iter() {
@@ -5803,12 +5870,12 @@ fn emit_binned_draw<T, F, G>(
             let slabs = mesh_allocator
                 .mesh_slabs(&effect_batch.mesh)
                 .unwrap_or_default();
-            render_phase.add(
+            queued_effects.insert(
+                view.retained_view_entity,
+                render_phase,
                 make_batch_set_key(render_pipeline_id, draw_batch, view, slabs),
                 make_bin_key(),
                 (draw_entity, draw_batch.main_entity),
-                InputUniformIndex::default(),
-                BinnedRenderPhaseType::NonMesh,
             );
         }
     }
@@ -5833,11 +5900,17 @@ pub(crate) fn queue_effects(
     #[cfg(feature = "3d")] mut transparent_3d_render_phases: ResMut<
         ViewSortedRenderPhases<Transparent3d>,
     >,
-    #[cfg(feature = "3d")] (mut opaque_3d_render_phases, mut alpha_mask_3d_render_phases): (
+    #[cfg(feature = "3d")] (
+        mut opaque_3d_render_phases,
+        mut alpha_mask_3d_render_phases,
+        mut queued_opaque_3d_effects,
+        mut queued_alpha_mask_3d_effects,
+    ): (
         ResMut<ViewBinnedRenderPhases<Opaque3d>>,
         ResMut<ViewBinnedRenderPhases<AlphaMask3d>>,
+        Local<QueuedBinnedEffects<Opaque3d>>,
+        Local<QueuedBinnedEffects<AlphaMask3d>>,
     ),
-    mut change_tick: Local<Tick>,
 ) {
     #[cfg(feature = "trace")]
     let _span = bevy::log::info_span!("hanabi:queue_effects").entered();
@@ -5848,11 +5921,12 @@ pub(crate) fn queue_effects(
     let property_cache = read_params.property_cache.into_inner();
     let pipeline_cache = read_params.pipeline_cache.into_inner();
 
-    // Bump the change tick so that Bevy is forced to rebuild the binned render
-    // phase bins. We don't use the built-in caching so we don't want Bevy to
-    // reuse stale data.
-    let next_change_tick = change_tick.get() + 1;
-    change_tick.set(next_change_tick);
+    // Remove last frame's binned items before any early return.
+    #[cfg(feature = "3d")]
+    {
+        queued_opaque_3d_effects.remove_from(&mut opaque_3d_render_phases);
+        queued_alpha_mask_3d_effects.remove_from(&mut alpha_mask_3d_render_phases);
+    }
 
     // If an image has changed, the GpuImage has (probably) changed
     for event in &events.images {
@@ -5983,6 +6057,7 @@ pub(crate) fn queue_effects(
             emit_binned_draw(
                 &views,
                 &mut alpha_mask_3d_render_phases,
+                &mut queued_alpha_mask_3d_effects,
                 &mut view_entities,
                 &batcher,
                 &effect_draw_batches,
@@ -6024,6 +6099,7 @@ pub(crate) fn queue_effects(
             emit_binned_draw(
                 &views,
                 &mut opaque_3d_render_phases,
+                &mut queued_opaque_3d_effects,
                 &mut view_entities,
                 &batcher,
                 &effect_draw_batches,
