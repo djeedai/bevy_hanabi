@@ -134,6 +134,36 @@ path = "gpu_tests/sorted_missing_texture.rs"
 harness = false
 required-features = ["bevy/bevy_winit", "bevy/bevy_window"]
 
+[[test]]
+name = "opaque_despawn"
+path = "gpu_tests/opaque_despawn.rs"
+harness = false
+required-features = ["bevy/bevy_winit", "bevy/bevy_window"]
+
+[[test]]
+name = "mask_despawn"
+path = "gpu_tests/mask_despawn.rs"
+harness = false
+required-features = ["bevy/bevy_winit", "bevy/bevy_window"]
+
+[[test]]
+name = "opaque_batch_despawn"
+path = "gpu_tests/opaque_batch_despawn.rs"
+harness = false
+required-features = ["bevy/bevy_winit", "bevy/bevy_window"]
+
+[[test]]
+name = "opaque_msaa_change"
+path = "gpu_tests/opaque_msaa_change.rs"
+harness = false
+required-features = ["bevy/bevy_winit", "bevy/bevy_window"]
+
+[[test]]
+name = "opaque_hidden"
+path = "gpu_tests/opaque_hidden.rs"
+harness = false
+required-features = ["bevy/bevy_winit", "bevy/bevy_window"]
+
 [workspace]
 resolver = "2"
 members = ["."]
