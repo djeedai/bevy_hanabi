@@ -164,6 +164,12 @@ path = "gpu_tests/opaque_hidden.rs"
 harness = false
 required-features = ["bevy/bevy_winit", "bevy/bevy_window"]
 
+[[test]]
+name = "opaque_with_mesh"
+path = "gpu_tests/opaque_with_mesh.rs"
+harness = false
+required-features = ["bevy/bevy_winit", "bevy/bevy_window"]
+
 [workspace]
 resolver = "2"
 members = ["."]
