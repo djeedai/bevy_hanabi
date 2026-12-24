@@ -15,7 +15,6 @@ use bevy::math::FloatOrd;
 use bevy::{
     camera::primitives::Frustum,
     ecs::{
-        change_detection::Tick,
         prelude::*,
         system::{lifetimeless::*, SystemParam, SystemState},
     },
@@ -57,7 +56,7 @@ use bevy::{
     },
     render::{
         mesh::allocator::MeshSlabs,
-        render_phase::{BinnedPhaseItem, ViewBinnedRenderPhases},
+        render_phase::{BinnedPhaseItem, NonMeshEntities, ViewBinnedRenderPhases},
     },
 };
 use bitflags::bitflags;
@@ -5623,8 +5622,6 @@ fn emit_binned_draw<T, F, G>(
     F: Fn(CachedRenderPipelineId, &EffectDrawBatch, &ExtractedView, MeshSlabs) -> T::BatchSetKey,
     G: Fn() -> T::BinKey,
 {
-    use bevy::render::render_phase::{BinnedRenderPhaseType, InputUniformIndex};
-
     trace!("emit_binned_draw() {} views", views.iter().len());
 
     for (visible_entities, view, msaa) in views.iter() {
@@ -5803,13 +5800,19 @@ fn emit_binned_draw<T, F, G>(
             let slabs = mesh_allocator
                 .mesh_slabs(&effect_batch.mesh)
                 .unwrap_or_default();
-            render_phase.add(
-                make_batch_set_key(render_pipeline_id, draw_batch, view, slabs),
-                make_bin_key(),
-                (draw_entity, draw_batch.main_entity),
-                InputUniformIndex::default(),
-                BinnedRenderPhaseType::NonMesh,
-            );
+            // Not `add()`: it also updates a per-entity bin key cache, shared with any
+            // mesh on the same entity.
+            render_phase
+                .non_mesh_items
+                .entry((
+                    make_batch_set_key(render_pipeline_id, draw_batch, view, slabs),
+                    make_bin_key(),
+                ))
+                .or_insert_with(|| NonMeshEntities {
+                    entities: default(),
+                })
+                .entities
+                .insert(draw_batch.main_entity, draw_entity);
         }
     }
 }
@@ -5837,7 +5840,6 @@ pub(crate) fn queue_effects(
         ResMut<ViewBinnedRenderPhases<Opaque3d>>,
         ResMut<ViewBinnedRenderPhases<AlphaMask3d>>,
     ),
-    mut change_tick: Local<Tick>,
 ) {
     #[cfg(feature = "trace")]
     let _span = bevy::log::info_span!("hanabi:queue_effects").entered();
@@ -5848,11 +5850,22 @@ pub(crate) fn queue_effects(
     let property_cache = read_params.property_cache.into_inner();
     let pipeline_cache = read_params.pipeline_cache.into_inner();
 
-    // Bump the change tick so that Bevy is forced to rebuild the binned render
-    // phase bins. We don't use the built-in caching so we don't want Bevy to
-    // reuse stale data.
-    let next_change_tick = change_tick.get() + 1;
-    change_tick.set(next_change_tick);
+    // Binned phases keep items until removed, and an `EffectDrawBatch` lives one
+    // frame. Remove last frame's items before any early return.
+    #[cfg(feature = "3d")]
+    {
+        let effect_asset_id = EFFECT_BIN_ASSET_ID.untyped();
+        for render_phase in opaque_3d_render_phases.values_mut() {
+            render_phase
+                .non_mesh_items
+                .retain(|(_, bin_key), _| bin_key.asset_id != effect_asset_id);
+        }
+        for render_phase in alpha_mask_3d_render_phases.values_mut() {
+            render_phase
+                .non_mesh_items
+                .retain(|(_, bin_key), _| bin_key.asset_id != effect_asset_id);
+        }
+    }
 
     // If an image has changed, the GpuImage has (probably) changed
     for event in &events.images {
