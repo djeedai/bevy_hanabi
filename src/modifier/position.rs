@@ -287,17 +287,23 @@ impl SetPositionCone3dModifier {
                 let top_radius = ctx.eval(m, self.top_radius)?;
                 let base_radius = ctx.eval(m, self.base_radius)?;
 
+                // alpha_h is (c - b) / (t - b), in a form that also works if b == t.
                 Ok(format!(
                     r##"    // Truncated cone height
     let h0 = {0};
-    // Random height ratio
-    let alpha_h = pow(frand(), 1.0 / 3.0);
-    // Random delta height from top
-    let h = h0 * alpha_h;
     // Top radius
     let rt = {1};
     // Bottom radius
     let rb = {2};
+    // Random height ratio, uniform in volume
+    let m = max(abs(rb), abs(rt)) + 1e-30;
+    let b = abs(rb) / m + 1e-10;
+    let t = abs(rt) / m + 1e-10;
+    let u = frand();
+    let c = pow(b * b * b * (1.0 - u) + t * t * t * u, 1.0 / 3.0);
+    let alpha_h = u * (b * b + b * t + t * t) / (b * b + b * c + c * c);
+    // Random height
+    let h = h0 * alpha_h;
     // Radius at height h
     let r0 = rb + (rt - rb) * alpha_h;
     // Random delta radius
