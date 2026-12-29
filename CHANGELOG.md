@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Fixed a wgpu validation error exiting the app when a ribbon effect's texture is not loaded yet.
+- Fixed the volume distribution of `SetPositionCone3dModifier`. (#95)
 
 ## [0.20.0] 2026-11-01
 

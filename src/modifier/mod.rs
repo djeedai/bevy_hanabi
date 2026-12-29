@@ -963,7 +963,7 @@ mod tests {
     use naga::front::wgsl::Frontend;
 
     use super::*;
-    use crate::{BuiltInOperator, ExprWriter, ScalarType};
+    use crate::{test_utils::assert_approx_eq, BuiltInOperator, ExprWriter, ScalarType};
 
     fn make_test_modifier() -> SetPositionSphereModifier {
         // We use a dummy module here because we don't care about the values and
@@ -1194,6 +1194,65 @@ fn main() {{
                 println!("Err: {:?}", err);
             }
             assert!(res.is_ok());
+        }
+    }
+
+    #[test]
+    fn position_cone3d_uniform_in_volume() {
+        let height = 2_f32;
+        for (base, top) in [
+            (1_f32, 0_f32),
+            (4., 1.),
+            (1., 1.),
+            (1., 4.),
+            (0., 1.),
+            (0., 1e-5),
+        ] {
+            let mut module = Module::default();
+            let modifier = SetPositionCone3dModifier {
+                height: module.lit(height),
+                base_radius: module.lit(base),
+                top_radius: module.lit(top),
+                dimension: ShapeDimension::Volume,
+            };
+            let property_layout = PropertyLayout::default();
+            let particle_layout = ParticleLayout::default();
+            let texture_layout = TextureLayout::default();
+            let mut context = ShaderWriter::new(
+                ModifierContext::Init,
+                &property_layout,
+                &particle_layout,
+                &texture_layout,
+            );
+            assert!(modifier.apply(&mut module, &mut context).is_ok());
+
+            for u in [0_f32, 0.1, 0.3, 0.5, 0.7, 0.9, 1.] {
+                // Turn the function body into constants, so that naga evaluates them
+                let mut code = "const tau = 6.283185307179586;\n".to_string();
+                for line in context.extra_code.lines() {
+                    if let Some(line) = line.trim().strip_prefix("let ") {
+                        let line = line.replace("frand()", &format!("{u:?}f"));
+                        code += &format!("const {line}\n");
+                    }
+                }
+                let shader = Frontend::new().parse(&code).unwrap();
+                let (_, y) = shader
+                    .constants
+                    .iter()
+                    .find(|(_, c)| c.name.as_deref() == Some("y"))
+                    .unwrap();
+                let naga::Expression::Literal(naga::Literal::F32(y)) =
+                    shader.global_expressions[y.init]
+                else {
+                    panic!("y is not a f32 constant");
+                };
+
+                let volume = |alpha: f32| {
+                    let r = base.lerp(top, alpha);
+                    alpha * [base * base, base * r, r * r].iter().sum::<f32>()
+                };
+                assert_approx_eq!(volume(y / height) / volume(1.), u, 1e-4);
+            }
         }
     }
 
